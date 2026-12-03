@@ -1,0 +1,6 @@
+{
+  "name": "CookieFlow",
+  "description": "Modern web utility to extract, parse, convert, and export browser cookies in multiple standard formats.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
