@@ -1,8 +1,8 @@
 # CookieFlow
 
-Utilitaire web léger avec navigateur intégré pour capturer, éditer et exporter des cookies de session (`Header HTTP`, `JSON Array`, `Cookie:`, `cURL`, `Netscape .txt`).
+Utilitaire léger avec navigateur intégré (Web + Android APK natif) pour capturer, éditer et exporter des cookies de session (`Header HTTP`, `JSON Array`, `Cookie:`, `cURL`, `Netscape .txt`).
 
-## Développement local
+## Développement Web local
 
 ```bash
 npm install
@@ -11,7 +11,7 @@ npm run dev
 
 L'application démarre sur `http://localhost:3000`.
 
-## Compilation & Production
+## Compilation Web & Tests
 
 ```bash
 npm run lint
@@ -20,10 +20,16 @@ npm run build
 npm start
 ```
 
-## Build automatique (GitHub Actions)
+## Compilation Android (APK)
 
-Le workflow `.github/workflows/ci.yml` exécute automatiquement à chaque `push` / `pull_request` :
-- l'installation des dépendances (`npm install`)
-- la vérification TypeScript (`npm run lint`)
-- les tests unitaires (`npm test`)
-- la compilation de production (`npm run build`) et la publication de l'artefact `dist/`.
+Le projet inclut Capacitor et un navigateur WebView Android natif (`NativeBrowserActivity` + `CookieManager` capturant les cookies `HttpOnly`) dans `android/`.
+
+### Build automatique sur GitHub (recommandé)
+À chaque `push`, le workflow `.github/workflows/ci.yml` compile automatiquement l'APK et le publie dans **GitHub → Actions → Artifacts → `cookieflow-android-apk`** (`app-debug.apk`).
+
+### Build local (avec Android SDK & Java 21)
+```bash
+npm run cap:sync
+cd android && ./gradlew assembleDebug
+```
+L'APK généré se trouve dans `android/app/build/outputs/apk/debug/app-debug.apk`.

@@ -1,0 +1,8 @@
+{
+	"appId": "com.cookieflow.app",
+	"appName": "CookieFlow",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": true
+	}
+}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,7 +10,22 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CookieItem } from '../types/cookie';
-import { normalizeTargetUrl } from '../utils/cookieEngine';
+import { normalizeTargetUrl, parseCookiesLocally } from '../utils/cookieEngine';
+
+interface CookieBrowserPluginInterface {
+  openBrowser(options: { url: string }): Promise<{
+    cancelled: boolean;
+    cookies: string;
+    url: string;
+  }>;
+  getCookies(options: { url: string }): Promise<{
+    cookies: string;
+    url: string;
+  }>;
+  clearCookies(): Promise<{ cleared: boolean }>;
+}
+
+const CookieBrowser = registerPlugin<CookieBrowserPluginInterface>('CookieBrowser');
 
 interface EmbeddedBrowserProps {
   sessionId: string;
@@ -33,12 +49,16 @@ export function EmbeddedBrowser({
   onSyncCapturedCookies,
   onNotify,
 }: EmbeddedBrowserProps) {
+  const isNativeAndroid = Capacitor.isNativePlatform();
+
   const [addressInput, setAddressInput] = useState(targetUrl || 'https://example.com');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
-  const [pageTitle, setPageTitle] = useState('Prêt à naviguer');
+  const [pageTitle, setPageTitle] = useState(
+    isNativeAndroid ? 'Navigateur natif Android prêt' : 'Prêt à naviguer'
+  );
   const [capturedCount, setCapturedCount] = useState(0);
   const [autoSync, setAutoSync] = useState(true);
 
@@ -47,8 +67,44 @@ export function EmbeddedBrowser({
 
   const activeUrl = historyIndex >= 0 ? history[historyIndex] : '';
 
+  const applyNativeCookieString = useCallback(
+    (rawCookieStr: string, sourceUrl: string) => {
+      if (!rawCookieStr.trim()) {
+        onNotify('Aucun cookie trouvé pour ce site.');
+        return;
+      }
+      const parsed = parseCookiesLocally(rawCookieStr, sourceUrl);
+      if (parsed.length === 0) {
+        onNotify('Aucun cookie valide trouvé.');
+        return;
+      }
+      setCapturedCount(parsed.length);
+      onSyncCapturedCookies(parsed);
+      onNotify(`${parsed.length} cookie(s) capturé(s) depuis le navigateur Android.`);
+    },
+    [onSyncCapturedCookies, onNotify]
+  );
+
   const fetchSessionCookies = useCallback(
     async (notifyIfFound = false) => {
+      if (isNativeAndroid) {
+        try {
+          const urlToCheck = normalizeTargetUrl(addressInput) || 'https://example.com';
+          const result = await CookieBrowser.getCookies({ url: urlToCheck });
+          if (result.cookies) {
+            applyNativeCookieString(result.cookies, result.url || urlToCheck);
+          } else if (notifyIfFound) {
+            onNotify('Aucun cookie stocké pour cette URL dans Android WebView.');
+          }
+        } catch (err: unknown) {
+          if (notifyIfFound) {
+            const msg = err instanceof Error ? err.message : 'Erreur WebView native';
+            onNotify(msg);
+          }
+        }
+        return;
+      }
+
       try {
         const res = await fetch(`/api/session/cookies?sid=${encodeURIComponent(sessionId)}`);
         if (!res.ok) return;
@@ -86,14 +142,17 @@ export function EmbeddedBrowser({
         // Ignore transient fetch errors during navigation
       }
     },
-    [sessionId, onSyncCapturedCookies, onNotify]
+    [isNativeAndroid, addressInput, sessionId, applyNativeCookieString, onSyncCapturedCookies, onNotify]
   );
 
   useEffect(() => {
-    fetchSessionCookies(false);
-  }, [fetchSessionCookies]);
+    if (!isNativeAndroid) {
+      fetchSessionCookies(false);
+    }
+  }, [isNativeAndroid, fetchSessionCookies]);
 
   useEffect(() => {
+    if (isNativeAndroid) return;
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const data = event.data;
@@ -116,9 +175,9 @@ export function EmbeddedBrowser({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [fetchSessionCookies, onTargetUrlChange]);
+  }, [isNativeAndroid, fetchSessionCookies, onTargetUrlChange]);
 
-  const navigateTo = (rawUrl: string) => {
+  const navigateTo = async (rawUrl: string) => {
     const normalized = normalizeTargetUrl(rawUrl);
     if (!normalized) {
       onNotify('Veuillez saisir une URL valide.');
@@ -127,6 +186,27 @@ export function EmbeddedBrowser({
 
     setAddressInput(normalized);
     onTargetUrlChange(normalized);
+
+    if (isNativeAndroid) {
+      try {
+        setIsLoading(true);
+        const result = await CookieBrowser.openBrowser({ url: normalized });
+        setIsLoading(false);
+        if (!result.cancelled) {
+          const finalUrl = result.url || normalized;
+          setAddressInput(finalUrl);
+          onTargetUrlChange(finalUrl);
+          setPageTitle('Navigation terminée');
+          applyNativeCookieString(result.cookies || '', finalUrl);
+        }
+      } catch (err: unknown) {
+        setIsLoading(false);
+        const msg = err instanceof Error ? err.message : 'Erreur ouverture navigateur Android';
+        onNotify(msg);
+      }
+      return;
+    }
+
     setIsLoading(true);
     setPageTitle('Chargement...');
 
@@ -164,7 +244,7 @@ export function EmbeddedBrowser({
   };
 
   const handleReload = () => {
-    if (!activeUrl) {
+    if (isNativeAndroid || !activeUrl) {
       navigateTo(addressInput);
       return;
     }
@@ -173,6 +253,17 @@ export function EmbeddedBrowser({
   };
 
   const handleClearBrowserSession = async () => {
+    if (isNativeAndroid) {
+      try {
+        await CookieBrowser.clearCookies();
+        setCapturedCount(0);
+        onNotify('Cookies du navigateur Android effacés.');
+      } catch {
+        onNotify('Impossible d’effacer les cookies Android.');
+      }
+      return;
+    }
+
     try {
       await fetch(`/api/session/cookies?sid=${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
@@ -184,44 +275,46 @@ export function EmbeddedBrowser({
     }
   };
 
-  const iframeSrc = activeUrl
-    ? `/api/browse?sid=${encodeURIComponent(sessionId)}&url=${encodeURIComponent(activeUrl)}&_r=${reloadNonce}`
-    : '';
+  const iframeSrc =
+    !isNativeAndroid && activeUrl
+      ? `/api/browse?sid=${encodeURIComponent(sessionId)}&url=${encodeURIComponent(activeUrl)}&_r=${reloadNonce}`
+      : '';
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Browser Chrome / Toolbar */}
       <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
         <div className="p-2.5 border-b border-slate-800 bg-slate-900/70 flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={handleBack}
-                disabled={historyIndex <= 0}
-                aria-label="Page précédente"
-                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none text-slate-300 border border-slate-800 transition-colors"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleForward}
-                disabled={historyIndex >= history.length - 1}
-                aria-label="Page suivante"
-                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none text-slate-300 border border-slate-800 transition-colors"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleReload}
-                aria-label="Recharger la page"
-                className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors"
-              >
-                <RotateCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-indigo-400' : ''}`} />
-              </button>
-            </div>
+            {!isNativeAndroid && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  disabled={historyIndex <= 0}
+                  aria-label="Page précédente"
+                  className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none text-slate-300 border border-slate-800 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleForward}
+                  disabled={historyIndex >= history.length - 1}
+                  aria-label="Page suivante"
+                  className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none text-slate-300 border border-slate-800 transition-colors"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReload}
+                  aria-label="Recharger la page"
+                  className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors"
+                >
+                  <RotateCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-indigo-400' : ''}`} />
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmitAddress} className="flex-1 min-w-[200px] flex items-center gap-2">
               <label htmlFor="embedded-browser-url" className="sr-only">
@@ -242,7 +335,7 @@ export function EmbeddedBrowser({
                 type="submit"
                 className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Ouvrir
+                {isNativeAndroid ? 'Ouvrir WebView' : 'Ouvrir'}
               </button>
             </form>
 
@@ -255,7 +348,7 @@ export function EmbeddedBrowser({
                 <Cookie className="w-3.5 h-3.5" />
                 Extraire ({capturedCount})
               </button>
-              {capturedCount > 0 && (
+              {(capturedCount > 0 || isNativeAndroid) && (
                 <button
                   type="button"
                   onClick={handleClearBrowserSession}
@@ -301,8 +394,26 @@ export function EmbeddedBrowser({
           </div>
         </div>
 
-        {/* Viewport */}
-        {!activeUrl ? (
+        {isNativeAndroid ? (
+          <div className="py-12 px-6 flex flex-col items-center justify-center text-center gap-4 bg-[#0b101b]">
+            <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-indigo-400">
+              <Globe className="w-6 h-6" />
+            </div>
+            <div className="max-w-md space-y-1.5">
+              <h3 className="text-sm font-semibold text-white">Navigateur natif Android Chrome WebView</h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Ouvrez le site dans le navigateur natif Android (moteur Chrome complet), connectez-vous normalement puis appuyez sur <strong>Extraire</strong> dans la barre du haut pour récupérer tous vos cookies (y compris <code className="text-indigo-300">HttpOnly</code>).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateTo(addressInput || 'https://example.com')}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Ouvrir le navigateur Android
+            </button>
+          </div>
+        ) : !activeUrl ? (
           <div className="h-[460px] flex flex-col items-center justify-center p-6 text-center gap-4 bg-[#0b101b]">
             <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-indigo-400">
               <Globe className="w-6 h-6" />
